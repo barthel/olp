@@ -5,6 +5,16 @@
 
 ## Amendments
 
+### Amendment 3 — 2026-11-22: manual account block (first mutating management endpoints)
+
+**Scope:** `POST /v0/management/accounts/block` and `POST /v0/management/accounts/unblock`; `blocked`, `blocked_since`, `blocked_until` on account rows of `quota_v2`.
+
+**Decision:** The management namespace was read-only (`GET`). Two owner-only POST endpoints now set and lift a manual block per `(provider, account)`. The block lives in memory in `lib/fallback/cooldown.mjs` next to the automatic cool-down and is independent of it. The fallback engine checks it before the cool-down and, unlike the cool-down, also on the last hop of a chain; a chain with only blocked accounts ends with `ACCOUNT_BLOCKED` (HTTP 503) without a spawn. Provider and account are validated against the configured accounts (404 otherwise). Both endpoints run through `_runOwnerOnlyManagementEndpoint` and appear in the audit log like every other management request.
+
+**Consequences:** OLP stays stateless across restarts: blocks are not persisted and no config file is touched. A persisted block would need a state file under `OLP_HOME` and its own amendment. The dashboard gains its first write action; it inherits the existing owner-only authentication path (no header, no access). The default login of a provider has no account id and cannot be blocked.
+
+---
+
 ### Amendment 2 — 2026-05-27: v0.5.1 quota_v2 richer failure-mode shape (codex finding F3)
 
 **Scope:** v0.5.1 hotfix extends `ProviderQuotaEntry` and `aggregateProviderQuota()` to surface richer failure-mode detail, addressing codex review finding F3 (operator cannot distinguish failure modes from the `unavailable` catch-all). Authority: ADR 0013 Rule 6 + codex review findings F1–F3.

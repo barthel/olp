@@ -160,6 +160,21 @@
   .status-chip.stale       { background: #fef3c7; color: #92400e; }
   .status-chip.unavailable { background: #f3f4f6; color: #6b7280; }
   .status-chip.unreachable { background: #fee2e2; color: #991b1b; }
+  .status-chip.blocked     { background: #991b1b; color: #fff; }
+  .provider-row.blocked    { border-color: #fca5a5; background: #fef2f2; }
+  .block-btn {
+    margin-left: auto;
+    padding: 0.15rem 0.6rem;
+    border-radius: 4px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    cursor: pointer;
+    color: #991b1b;
+    background: #fff;
+    border: 1px solid #fca5a5;
+  }
+  .block-btn.unblock { color: #065f46; border-color: #6ee7b7; }
+  .block-btn:disabled { opacity: 0.5; cursor: wait; }
 
   .chip-sm {
     display: inline-block;
@@ -439,7 +454,7 @@
 
     for (const entry of quotaV2) {
       const status = entry.status || 'unavailable';
-      const rowEl = el('div', { class: 'provider-row ' + status });
+      const rowEl = el('div', { class: 'provider-row ' + status + (entry.blocked ? ' blocked' : '') });
 
       /* ── top bar: badge + status dot + chips + schema tag ── */
       const topBar = el('div', { class: 'provider-row-top' });
@@ -455,6 +470,20 @@
 
       if (entry.schema_version) {
         topBar.appendChild(el('span', { class: 'schema-tag' }, 'schema: ' + entry.schema_version));
+      }
+
+      if (entry.account) {
+        if (entry.blocked) {
+          const untilTxt = entry.blocked_until ? 'until ' + new Date(entry.blocked_until).toLocaleString() : 'until unblocked';
+          topBar.appendChild(el('span', { class: 'status-chip blocked', title: 'Manually blocked ' + untilTxt }, 'blocked ' + untilTxt));
+        }
+        const btn = el('button', {
+          type: 'button',
+          class: 'block-btn' + (entry.blocked ? ' unblock' : ''),
+          title: entry.blocked ? 'Lift the manual block' : 'Take this account out of the fallback chain (in memory, lost on restart)',
+        }, entry.blocked ? 'Unblock' : 'Block');
+        btn.addEventListener('click', () => toggleAccountBlock(entry, btn));
+        topBar.appendChild(btn);
       }
 
       rowEl.appendChild(topBar);
@@ -763,6 +792,48 @@
       throw new Error('http_' + res.status);
     }
     return await res.json();
+  }
+
+  /* ─────────────── Manual account block / unblock ─────────────── */
+  async function toggleAccountBlock(entry, btn) {
+    const block = !entry.blocked;
+    const payload = { provider: entry.provider, account: entry.account };
+    if (block) {
+      const answer = window.prompt(
+        'Block ' + entry.provider + '#' + entry.account + '.\nDuration in minutes (empty = until unblocked or server restart):',
+        ''
+      );
+      if (answer === null) return;
+      if (answer.trim() !== '') {
+        const min = Number(answer);
+        if (!Number.isFinite(min) || min <= 0) {
+          showError('Invalid duration: ' + answer);
+          return;
+        }
+        payload.duration_seconds = Math.round(min * 60);
+      }
+    }
+    btn.disabled = true;
+    try {
+      const res = await fetch('/v0/management/accounts/' + (block ? 'block' : 'unblock'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        let msg = 'HTTP ' + res.status;
+        try { msg = (await res.json()).error.message || msg; } catch (e) { /* keep status text */ }
+        showError((block ? 'Block' : 'Unblock') + ' failed: ' + msg);
+        return;
+      }
+      clearError();
+      await refreshQuotaV2();
+    } catch (err) {
+      showError((block ? 'Block' : 'Unblock') + ' failed: ' + err.message);
+    } finally {
+      btn.disabled = false;
+    }
   }
 
   /* ─────────────── Quota-only refresh (D82 § C — 60s timer) ─────────────── */

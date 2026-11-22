@@ -14,6 +14,9 @@
  *   cache                  GET /cache/stats               (owner-only)
  *   providers              local: models-registry + config providers.enabled
  *   chain show [<model>]   local: ~/.olp/config.json routing.chains
+ *   account list           accounts with active / blocked / cooldown state (owner-only)
+ *   account block <p> <a> [--for=2h]   POST /v0/management/accounts/block (owner-only)
+ *   account unblock <p> <a>            POST /v0/management/accounts/unblock (owner-only)
  *   logs [N] [--level X]   local: read ~/.olp/logs/audit.ndjson via audit-query
  *   restart                launchctl (macOS) / systemctl --user (Linux)
  *   doctor [--check X]     run lib/doctor.mjs runDoctor + format
@@ -136,7 +139,7 @@ function makeIO(opts) {
 
 // ── HTTP helper ───────────────────────────────────────────────────────────
 
-async function httpFetch(url, { method = 'GET', headers = {}, timeoutMs = 15000 } = {}) {
+async function httpFetch(url, { method = 'GET', headers = {}, timeoutMs = 15000, body = null } = {}) {
   return new Promise(resolve => {
     let done = false;
     const finish = (v) => { if (!done) { done = true; resolve(v); } };
@@ -159,7 +162,7 @@ async function httpFetch(url, { method = 'GET', headers = {}, timeoutMs = 15000 
     req.on('timeout', () => {
       try { req.destroy(new Error(`timeout after ${timeoutMs}ms`)); } catch { /* ignore */ }
     });
-    req.end();
+    req.end(body);
   });
 }
 
@@ -489,6 +492,99 @@ async function cmdCache(flags, io) {
   return 0;
 }
 
+// ── Subcommand: account block | unblock | list ────────────────────────────
+
+/** "90", "90s", "15m", "2h", "1d" -> seconds, or null when unparseable. */
+export function parseDurationSeconds(raw) {
+  const m = /^(\d+(?:\.\d+)?)([smhd]?)$/.exec(String(raw).trim());
+  if (!m) return null;
+  const n = Number(m[1]);
+  const mult = { '': 1, s: 1, m: 60, h: 3600, d: 86400 }[m[2]];
+  const sec = n * mult;
+  return sec > 0 ? sec : null;
+}
+
+async function cmdAccount(positional, flags, io) {
+  const sub = positional[0];
+  const url = resolveProxyUrl({ proxyUrl: flags['proxy-url'] });
+
+  if (sub === 'list') {
+    const res = await httpFetch(`${url}/v0/management/dashboard-data`, { headers: authHeaders() });
+    const ec = httpErrorToExit(res, io);
+    if (ec !== 0) return ec;
+    let body;
+    try { body = JSON.parse(res.body); }
+    catch { io.errln('Error: server returned non-JSON body'); return 2; }
+    const rows = (Array.isArray(body.quota_v2) ? body.quota_v2 : [])
+      .filter((r) => r.account)
+      .map((r) => ({
+        provider: r.provider,
+        account: r.account,
+        active: r.active === true,
+        blocked: r.blocked === true,
+        blocked_until: r.blocked_until ?? null,
+        cooldown_until: r.cooldown_until ?? null,
+      }));
+    if (io.wantJson) { io.emitJson(rows); return 0; }
+    io.log(colorize('OLP accounts', ANSI.bold, io.useColor));
+    io.log('─'.repeat(60));
+    if (rows.length === 0) { io.log('  (no accounts configured)'); return 0; }
+    const now = Date.now();
+    for (const r of rows) {
+      const state = [];
+      if (r.blocked) {
+        state.push(colorize(r.blocked_until ? `BLOCKED until ${new Date(r.blocked_until).toISOString()}` : 'BLOCKED (until unblocked)', ANSI.red, io.useColor));
+      }
+      if (r.cooldown_until && r.cooldown_until > now) {
+        state.push(colorize(`cooldown until ${new Date(r.cooldown_until).toISOString()}`, ANSI.yellow, io.useColor));
+      }
+      if (r.active) state.push(colorize('active', ANSI.green, io.useColor));
+      io.log(`  ${String(r.provider).padEnd(12)} ${String(r.account).padEnd(20)} ${state.join(', ') || 'ready'}`);
+    }
+    return 0;
+  }
+
+  if (sub !== 'block' && sub !== 'unblock') {
+    io.errln('Error: unknown \'account\' subcommand. Try: olp account block <provider> <account> [--for=2h] | unblock <provider> <account> | list');
+    return 1;
+  }
+  const [, provider, account] = positional;
+  if (!provider || !account) {
+    io.errln(`Usage: olp account ${sub} <provider> <account>${sub === 'block' ? ' [--for=2h]' : ''}`);
+    return 1;
+  }
+  const payload = { provider, account };
+  if (sub === 'block' && flags.for !== undefined) {
+    const sec = parseDurationSeconds(flags.for);
+    if (sec === null) {
+      io.errln(`Error: invalid --for value "${flags.for}" (use e.g. 90, 15m, 2h, 1d).`);
+      return 1;
+    }
+    payload.duration_seconds = sec;
+  }
+  const res = await httpFetch(`${url}/v0/management/accounts/${sub}`, {
+    method: 'POST',
+    headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const ec = httpErrorToExit(res, io);
+  if (ec !== 0) return ec;
+  let body;
+  try { body = JSON.parse(res.body); }
+  catch { io.errln('Error: server returned non-JSON body'); return 2; }
+  if (res.status >= 400) {
+    io.errln(`Error: ${res.status} ${body?.error?.message ?? res.body}`);
+    return 2;
+  }
+  if (io.wantJson) { io.emitJson(body); return 0; }
+  if (sub === 'block') {
+    io.log(`Blocked ${provider}#${account} ${body.blocked_until ? `until ${new Date(body.blocked_until).toISOString()}` : 'until unblocked (or server restart)'}.`);
+  } else {
+    io.log(body.was_blocked ? `Unblocked ${provider}#${account}.` : `${provider}#${account} was not blocked.`);
+  }
+  return 0;
+}
+
 // ── Subcommand: providers (local) ─────────────────────────────────────────
 
 function cmdProviders(flags, io) {
@@ -758,6 +854,9 @@ Subcommands:
   cache                     GET /cache/stats              (owner-only)
   providers                 list providers (registry + config providers.enabled)
   chain show [<model>]      print routing.chains from ~/.olp/config.json
+  account list              accounts with active / blocked / cooldown state (owner-only)
+  account block <p> <a> [--for=2h]   block an account manually, in memory (owner-only)
+  account unblock <p> <a>   lift a manual block (owner-only)
   logs [N] [--level X]      last N audit events from ~/.olp/logs/audit.ndjson
   restart                   launchctl (macOS) / systemctl --user (Linux)
   doctor [--check X]        run diagnostic checks (id, category, or prefix filter)
@@ -830,6 +929,7 @@ export async function runCli(argv, opts = {}) {
       }
       return cmdChainShow(positional.slice(1), flags, io);
     }
+    case 'account':   return await cmdAccount(positional, flags, io);
     case 'logs':      return await cmdLogs(positional, flags, io);
     case 'restart':   return await cmdRestart(flags, io);
     case 'doctor':    return await cmdDoctor(flags, io);

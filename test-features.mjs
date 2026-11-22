@@ -20611,6 +20611,197 @@ describe('Suite 54 (server) — active account in /v0/management/quota', () => {
 });
 
 
+// ── Suite 55 — manual account block (in memory) ─────────────────────────────
+import {
+  blockAccount as block55,
+  unblockAccount as unblock55,
+  accountBlock as blockOf55,
+  markAccountCooldown as markCool55,
+  __resetAccountCooldowns as reset55,
+} from './lib/fallback/cooldown.mjs';
+import { parseDurationSeconds as parseDur55 } from './bin/olp.mjs';
+
+describe('Suite 55 — manual account block', () => {
+  const IR55 = { model: 'm', messages: [{ role: 'user', content: 'x' }], stream: false };
+  const chain55 = () => ([
+    { provider: 'anthropic', model: 'm', account: 'a' },
+    { provider: 'anthropic', model: 'm', account: 'b' },
+  ]);
+  const ok55 = [{ type: 'delta', role: 'assistant', content: 'ok' }, { type: 'stop', finish_reason: 'stop' }];
+  const hopFn55 = (calls) => async (_p, _m, _ir, account) => { calls.push(account); return ok55; };
+
+  afterEach(() => reset55());
+
+  it('55a: block without duration lasts until unblock; with duration it expires; unblock reports whether a block existed', () => {
+    const t0 = 1_000_000;
+    const e = block55('anthropic', 'a', null, t0);
+    assert.deepEqual(e, { since: t0, until: null });
+    assert.deepEqual(blockOf55('anthropic', 'a', t0 + 10 ** 12), { since: t0, until: null });
+    assert.equal(unblock55('anthropic', 'a'), true);
+    assert.equal(unblock55('anthropic', 'a'), false);
+    block55('anthropic', 'b', 1000, t0);
+    assert.notEqual(blockOf55('anthropic', 'b', t0 + 999), null);
+    assert.equal(blockOf55('anthropic', 'b', t0 + 1000), null);
+  });
+
+  it('55b: a blocked first account is skipped without calling its hop', async () => {
+    block55('anthropic', 'a');
+    const calls = [];
+    const events = [];
+    const r = await executeWithFallback(chain55(), IR55, hopFn55(calls), { logEvent: (l, ev) => events.push(ev) });
+    assert.deepEqual(calls, ['b']);
+    assert.equal(r.accountUsed, 'b');
+    assert.ok(events.includes('fallback_account_blocked_skip'));
+    assert.equal(r.fallbackDetail[0].code, 'ACCOUNT_BLOCKED');
+  });
+
+  it('55c: unlike the cool-down, the block also applies to the last hop', async () => {
+    block55('anthropic', 'b');
+    markCool55('anthropic', 'a', 60_000);
+    const calls = [];
+    const r = await executeWithFallback(chain55(), IR55, hopFn55(calls));
+    assert.deepEqual(calls, []);
+    assert.equal(r.chunks, null);
+    assert.deepEqual(r.fallbackDetail.map((t) => t.code), ['ACCOUNT_COOLDOWN', 'ACCOUNT_BLOCKED']);
+  });
+
+  it('55d: with every account blocked no hop is called; after unblock the chain works again', async () => {
+    block55('anthropic', 'a');
+    block55('anthropic', 'b');
+    const calls = [];
+    const r1 = await executeWithFallback(chain55(), IR55, hopFn55(calls));
+    assert.equal(r1.chunks, null);
+    assert.deepEqual(calls, []);
+    assert.equal(r1.originalError.code, 'ACCOUNT_BLOCKED');
+    assert.equal(r1.originalError.statusCode, 503);
+    unblock55('anthropic', 'a');
+    const r2 = await executeWithFallback(chain55(), IR55, hopFn55(calls));
+    assert.deepEqual(calls, ['a']);
+    assert.equal(r2.accountUsed, 'a');
+  });
+
+  it('55e: a block on another provider or hop without account has no effect', async () => {
+    block55('codex', 'a');
+    const calls = [];
+    const r = await executeWithFallback([{ provider: 'anthropic', model: 'm' }], IR55, hopFn55(calls));
+    assert.deepEqual(calls, [null]);
+    assert.ok(Array.isArray(r.chunks));
+  });
+
+  it('55f: parseDurationSeconds accepts plain seconds and s/m/h/d suffixes, rejects the rest', () => {
+    assert.equal(parseDur55('90'), 90);
+    assert.equal(parseDur55('15m'), 900);
+    assert.equal(parseDur55('2h'), 7200);
+    assert.equal(parseDur55('1d'), 86400);
+    assert.equal(parseDur55('0'), null);
+    assert.equal(parseDur55('abc'), null);
+    assert.equal(parseDur55('-5m'), null);
+  });
+});
+
+describe('Suite 55 (server + CLI) — block and unblock via management API', () => {
+  let TMP55, server55, port55, prevHome55, tok55, prevKey55;
+  const authCfg55 = { allow_anonymous: true, owner_only_endpoints: [], fallback_detail_header_policy: 'all' };
+  const post55 = (path, body, token = tok55) => fetch({
+    port: port55, method: 'POST', path, body,
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  const rows55 = async () => {
+    const r = await fetch({ port: port55, method: 'GET', path: '/v0/management/quota', headers: { Authorization: `Bearer ${tok55}` } });
+    assert.equal(r.status, 200);
+    return JSON.parse(r.body).quota_v2.filter((x) => x.provider === 'anthropic' && x.account);
+  };
+
+  before(async () => {
+    TMP55 = _mkdtempSyncForSetup(_pathJoinForSetup(_tmpdirForSetup(), 'olp-test-55-'));
+    prevHome55 = process.env.OLP_HOME;
+    prevKey55 = process.env.OLP_API_KEY;
+    process.env.OLP_HOME = TMP55;
+    __setAuthConfig(authCfg55);
+    __setProvidersEnabled({ anthropic: true });
+    __setFallbackConfig({
+      chains: { m: [{ provider: 'anthropic', model: 'm', account: 'private' }, { provider: 'anthropic', model: 'm', account: 'iteratec' }] },
+      soft_triggers: {},
+      accounts: { anthropic: { private: { token_file: '/nonexistent/p' }, iteratec: { token_file: '/nonexistent/i' } } },
+    });
+    tok55 = createKey({ name: '55-owner', owner_tier: 'owner', providers_enabled: '*', olpHome: TMP55 }).plaintext_token;
+    process.env.OLP_API_KEY = tok55;
+    server55 = createOlpServer();
+    port55 = await new Promise((resolve) => server55.listen(0, '127.0.0.1', () => resolve(server55.address().port)));
+  });
+  after(async () => {
+    await new Promise((resolve) => server55.close(resolve));
+    __resetFallbackConfig();
+    __setProvidersEnabled({});
+    __setAuthConfig(authCfg55);
+    if (prevHome55 === undefined) delete process.env.OLP_HOME; else process.env.OLP_HOME = prevHome55;
+    if (prevKey55 === undefined) delete process.env.OLP_API_KEY; else process.env.OLP_API_KEY = prevKey55;
+    rmSync(TMP55, { recursive: true, force: true });
+    reset55();
+  });
+  afterEach(() => reset55());
+
+  it('55g: block marks the row blocked and not active; the next account takes over; unblock reverts', async () => {
+    const r = await post55('/v0/management/accounts/block', { provider: 'anthropic', account: 'private' });
+    assert.equal(r.status, 200);
+    const j = JSON.parse(r.body);
+    assert.equal(j.blocked, true);
+    assert.equal(j.blocked_until, null);
+    const rows = await rows55();
+    const priv = rows.find((x) => x.account === 'private');
+    assert.equal(priv.blocked, true);
+    assert.equal(priv.active, false);
+    assert.equal(rows.find((x) => x.account === 'iteratec').active, true);
+    const u = await post55('/v0/management/accounts/unblock', { provider: 'anthropic', account: 'private' });
+    assert.equal(u.status, 200);
+    assert.equal(JSON.parse(u.body).was_blocked, true);
+    const after = await rows55();
+    assert.equal(after.find((x) => x.account === 'private').blocked, false);
+    assert.equal(after.find((x) => x.account === 'private').active, true);
+  });
+
+  it('55h: duration_seconds sets blocked_until; invalid values give 400', async () => {
+    const before = Date.now();
+    const r = await post55('/v0/management/accounts/block', { provider: 'anthropic', account: 'private', duration_seconds: 600 });
+    assert.equal(r.status, 200);
+    const until = JSON.parse(r.body).blocked_until;
+    assert.ok(until >= before + 600_000 && until <= Date.now() + 600_000);
+    const bad = await post55('/v0/management/accounts/block', { provider: 'anthropic', account: 'private', duration_seconds: -1 });
+    assert.equal(bad.status, 400);
+  });
+
+  it('55i: unknown account gives 404, missing fields 400, non-owner 401', async () => {
+    assert.equal((await post55('/v0/management/accounts/block', { provider: 'anthropic', account: 'nope' })).status, 404);
+    assert.equal((await post55('/v0/management/accounts/block', { provider: 'anthropic' })).status, 400);
+    assert.equal((await post55('/v0/management/accounts/block', { provider: 'anthropic', account: 'private' }, null)).status, 401);
+    assert.equal(blockOf55('anthropic', 'private'), null);
+  });
+
+  it('55j: CLI account block / list / unblock talk to the proxy', async () => {
+    const run = async (argv) => {
+      let out = ''; let err = '';
+      const code = await runOlpCli([...argv, `--proxy-url=http://127.0.0.1:${port55}`], {
+        out: (s) => { out += s; }, err: (s) => { err += s; }, useColor: false,
+      });
+      return { code, out, err };
+    };
+    const b = await run(['account', 'block', 'anthropic', 'iteratec', '--for=2h']);
+    assert.equal(b.code, 0, b.err);
+    assert.match(b.out, /Blocked anthropic#iteratec until /);
+    assert.notEqual(blockOf55('anthropic', 'iteratec'), null);
+    const l = await run(['account', 'list']);
+    assert.equal(l.code, 0, l.err);
+    assert.match(l.out, /iteratec\s+BLOCKED until /);
+    const u = await run(['account', 'unblock', 'anthropic', 'iteratec']);
+    assert.equal(u.code, 0, u.err);
+    assert.match(u.out, /Unblocked anthropic#iteratec/);
+    assert.equal(blockOf55('anthropic', 'iteratec'), null);
+    const bad = await run(['account', 'block', 'anthropic', 'nope']);
+    assert.equal(bad.code, 2);
+    assert.equal((await run(['account', 'block', 'anthropic'])).code, 1);
+  });
+});
+
 // ── stream_options.include_usage ──────────────────────────────────────────
 describe('include_usage: wantsUsageChunk / resolveUsage', () => {
   it('wantsUsageChunk is true only for stream:true + include_usage:true', () => {

@@ -60,6 +60,9 @@ import {
   recordAccountServed,
   lastServedAccount,
   accountCooldownUntil,
+  accountBlock,
+  blockAccount,
+  unblockAccount,
 } from './lib/fallback/cooldown.mjs';
 import { computeCacheKey, hasCacheControl, extractCacheControlMarkers } from './lib/cache/keys.mjs';
 import { CacheStore } from './lib/cache/store.mjs';
@@ -441,14 +444,19 @@ export function __resetFallbackConfig() {
 function _activeAccount(provider) {
   const names = Object.keys(_fallbackConfig?.accounts?.[provider] ?? {});
   const last = lastServedAccount(provider)?.account;
-  if (last && names.includes(last) && accountCooldownUntil(provider, last) === null) return last;
-  return names.find((n) => accountCooldownUntil(provider, n) === null) ?? null;
+  const usable = (n) => accountCooldownUntil(provider, n) === null && accountBlock(provider, n) === null;
+  if (last && names.includes(last) && usable(last)) return last;
+  return names.find(usable) ?? null;
 }
 
 function _accountRowState(provider, account) {
+  const block = accountBlock(provider, account);
   return {
     active: _activeAccount(provider) === account,
     cooldown_until: accountCooldownUntil(provider, account),
+    blocked: block !== null,
+    blocked_since: block?.since ?? null,
+    blocked_until: block?.until ?? null,
   };
 }
 
@@ -2381,6 +2389,64 @@ async function handleManagementQuota(req, res) {
 }
 
 /**
+ * POST /v0/management/accounts/block   { provider, account, duration_seconds? }
+ * POST /v0/management/accounts/unblock { provider, account }
+ * Manual, in-memory block of a configured account: the fallback engine skips
+ * the hop on every request (last hop included) until the block ends or is
+ * lifted. No config change; a restart forgets all blocks. Owner-only_block.
+ *
+ * @param {boolean} block true for block, false for unblock
+ */
+async function handleManagementAccountBlock(req, res, block) {
+  const path = block ? '/v0/management/accounts/block' : '/v0/management/accounts/unblock';
+  return _runOwnerOnlyManagementEndpoint(req, res, 'POST', path,
+    async (_req, res2, _identity, auditCtx) => {
+      let body;
+      try {
+        body = await readJSON(req);
+      } catch (err) {
+        auditCtx.error_code = 'invalid_request';
+        return sendError(res2, err?.statusCode ?? 400, err?.message ?? 'Invalid request body', 'invalid_request');
+      }
+      const provider = typeof body?.provider === 'string' ? body.provider : '';
+      const account = typeof body?.account === 'string' ? body.account : '';
+      if (!provider || !account) {
+        auditCtx.error_code = 'invalid_request';
+        return sendError(res2, 400, 'Fields "provider" and "account" are required (strings).', 'invalid_request');
+      }
+      auditCtx.provider = provider;
+      if (!_fallbackConfig?.accounts?.[provider]?.[account]) {
+        auditCtx.error_code = 'account_not_found';
+        return sendError(res2, 404,
+          `Account "${account}" of provider "${provider}" is not configured (providers.${provider}.accounts.${account} in config.json).`,
+          'account_not_found');
+      }
+
+      if (!block) {
+        const wasBlocked = unblockAccount(provider, account);
+        logEvent('info', 'account_unblocked', { provider, account, was_blocked: wasBlocked });
+        return sendJSON(res2, 200, { ok: true, provider, account, blocked: false, was_blocked: wasBlocked });
+      }
+
+      let durationMs = null;
+      if (body.duration_seconds !== undefined && body.duration_seconds !== null) {
+        const sec = Number(body.duration_seconds);
+        if (!Number.isFinite(sec) || sec <= 0) {
+          auditCtx.error_code = 'invalid_request';
+          return sendError(res2, 400, '"duration_seconds" must be a positive number when given.', 'invalid_request');
+        }
+        durationMs = sec * 1000;
+      }
+      const entry = blockAccount(provider, account, durationMs);
+      logEvent('info', 'account_blocked', { provider, account, blocked_until: entry.until });
+      return sendJSON(res2, 200, {
+        ok: true, provider, account, blocked: true,
+        blocked_since: entry.since, blocked_until: entry.until,
+      });
+    });
+}
+
+/**
  * GET /v0/management/status
  *
  * D63 (ADR 0010 § Phase 4 D61-D63). Combined snapshot of process lifecycle,
@@ -2514,6 +2580,12 @@ async function router(req, res) {
     }
     if (method === 'GET' && path === '/v0/management/status') {
       return await handleManagementStatus(req, res);
+    }
+    if (method === 'POST' && path === '/v0/management/accounts/block') {
+      return await handleManagementAccountBlock(req, res, true);
+    }
+    if (method === 'POST' && path === '/v0/management/accounts/unblock') {
+      return await handleManagementAccountBlock(req, res, false);
     }
     if (method === 'GET' && path === '/cache/stats') {
       return await handleCacheStats(req, res);

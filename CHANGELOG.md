@@ -4,6 +4,14 @@ All notable changes to OLP land here. Per `CLAUDE.md` release_kit overlay, this 
 
 ## Unreleased
 
+### Manual account block (ADR 0008 Amendment 3)
+
+- **feat: an operator can take a configured account out of the fallback chain by hand.** `olp account block <provider> <account> [--for=2h]`, `olp account unblock <provider> <account>`, `olp account list`; the same through `POST /v0/management/accounts/block` and `/unblock` (owner-only) and a Block/Unblock button per account card in the dashboard.
+- **Difference to the cool-down:** the block also applies to the last hop of a chain. When every account of a chain is blocked, no hop is spawned and the client gets HTTP 503 with code `ACCOUNT_BLOCKED`. Skipped hops appear in `X-OLP-Fallback-Detail` and as `fallback_account_blocked_skip` in the log.
+- **In memory only, no config change:** a restart lifts all blocks. Only accounts from `providers.<name>.accounts` can be blocked; the default login of a provider has no account id.
+- **API:** account rows in `quota_v2` carry `blocked`, `blocked_since` and `blocked_until`; a blocked account is never `active`.
+- **Not verified:** the dashboard button in a browser. It sends no `Authorization` header, so it works only where the dashboard itself works (header injection or `auth.anonymous_management` on loopback). The running instance needs a restart to serve the new `dashboard.html`.
+
 ### Images reach the claude CLI as image blocks (ADR 0009 Amendment 8)
 
 - **fix(anthropic): OpenAI `image_url` parts are sent as Anthropic `image` blocks instead of JSON text.** Before, image parts in user turns and tool results were rendered with `JSON.stringify`; the base64 payload reached the model as text. Data URLs become a `base64` source, http(s) URLs a `url` source; other URLs become the note `[image omitted: unsupported image URL]`. Array content without image parts is unchanged.
