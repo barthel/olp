@@ -65,6 +65,21 @@ Runtime: Node.js (ESM, `.mjs` throughout). No build step. No bundler. `server.mj
 
 ---
 
+## Adding a model the pinned claude CLI does not know
+
+The claude CLI on the operator's host is pinned (2.1.283) and cannot be updated. It describes models from a catalog baked into its binary. For an id it does not know it assumes a 200000-token window and refuses longer prompts itself, before the API is asked (`terminal_reason: blocking_limit`). Environment variables (`CLAUDE_CODE_MAX_CONTEXT_TOKENS`, `CLAUDE_CODE_MAX_OUTPUT_TOKENS`, `ANTHROPIC_DEFAULT_*`) did not change this; patching the binary is not an option. The solution is the registry field `cliBehavesAs` (ADR 0009 Amendment 9).
+
+Steps for a new Anthropic model:
+
+1. Add the model to `models-registry.json` as usual. Take `contextWindow` from the Anthropic models overview (https://platform.claude.com/docs/en/about-claude/models/overview), not from the CLI. Leave `maxOutputTokens` out unless measured (step 2).
+2. Check what the pinned CLI makes of it, with ONE cheap call: `CLAUDE_CODE_OAUTH_TOKEN=<token> claude -p "OK" --model <id> --tools '' --system-prompt 'Antworte nur mit OK' --output-format json`, then read `modelUsage.<id>.contextWindow` and `maxOutputTokens` from the result. No large prompts, no loops over models, one account only: these calls consume the operator's subscription limits.
+3. If `contextWindow` is below the documented value (for example 200000 instead of 1000000), the CLI does not know the id. Set `cliBehavesAs` on the registry entry to the id of a model the CLI does know and that has the same window (a sibling in the same family, for example `claude-sonnet-5` for `claude-sonnet-5-5`). `cliModelSettings()` in `lib/providers/anthropic.mjs` then passes `--settings '{"modelPicker":{"options":[{"model":<id>,"behavesAs":<target>}]}}'`; the id sent to the API stays unchanged. No code change is needed.
+4. Repeat the call from step 2 with `--settings <that JSON>` and confirm the window. Write the measured values and the date into the registry `_comment`.
+5. Side effect to name in the commit: the CLI applies the prompt profile and effort defaults of the target model.
+6. Not covered by this procedure: a prompt above 200000 tokens through the mapped model, and the effect under OLP's isolated HOME and Layer 3 sandbox. Say so when it was not tested.
+
+Fallback if `behavesAs` fails for a model: the model suffix `<id>[1m]` on `--model` (measured to lift the window to 1000000, but it needs the 1M opt-in and failed with "Usage credits required" on some accounts). Claim a CLI window only with a measured value; never copy it from the CLI catalog (it lists 1e6 for `claude-sonnet-4-6`, the measured window without the suffix is 200000).
+
 ## Release protocol
 
 OLP follows the machine-readable `release_kit:` overlay in `CLAUDE.md` (Iron Rule 5.5). Before any version bump or tag push, re-read that YAML block and walk every item in `new_feature_doc_expectations` and `bootstrap_quirk_policy`. Tag push triggers `.github/workflows/release.yml`, which creates the GitHub Release automatically — do not create the release manually.
