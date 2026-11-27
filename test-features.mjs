@@ -98,6 +98,8 @@ import anthropic, {
   OLP_SYSTEM_PROMPT_WRAPPER,
   extractSystemPrompt,
   buildCliArgs,
+  cliModelSettings,
+  layer3CommandLine,
   buildSpawnEnv as buildAnthropicSpawnEnv,
   parseStreamJsonLines,
   anthropicStreamJsonEventToIR,
@@ -7676,6 +7678,13 @@ describe('/v1/models population + X-OLP-* error headers (Suite 17)', () => {
       assert.equal(byId.get('claude-opus-4-8').context_window, 1000000);
       assert.equal(byId.get('claude-haiku-4-5').context_window, 200000);
       assert.equal(byId.get('devstral-2-25-12').context_window, 262144);
+
+      // max_output_tokens: present where the registry holds a value, absent otherwise
+      assert.equal(byId.get('claude-opus-5-5').max_output_tokens, 128000);
+      assert.equal(byId.get('claude-haiku-4-5').max_output_tokens, 32000);
+      assert.equal(byId.get('opus').max_output_tokens, byId.get('claude-opus-4-8').max_output_tokens);
+      assert.ok(!('max_output_tokens' in byId.get('devstral-2-25-12')), 'no registry value: max_output_tokens must be omitted');
+      assert.ok(!('max_output_tokens' in byId.get('gpt-5.5')), 'no registry value: max_output_tokens must be omitted');
 
       // Model with contextWindow: null: field absent (no 0, no guess)
       for (const id of ['gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini', 'gpt-5.3-codex', 'gpt-5.3-codex-spark']) {
@@ -21242,6 +21251,37 @@ describe('Client tool bridge: names, args, prompt (ADR 0009 Amendment 2)', () =>
     );
     assert.deepEqual(c.map((b) => b.type), ['text', 'text', 'image']);
     assert.ok(c[0].text.startsWith('[System]'));
+  });
+
+  it('cliModelSettings: a registry model with cliBehavesAs yields a modelPicker behavesAs row, others yield null', () => {
+    const json = cliModelSettings('claude-sonnet-5-5');
+    assert.deepEqual(JSON.parse(json), {
+      modelPicker: { options: [{ model: 'claude-sonnet-5-5', behavesAs: 'claude-sonnet-5' }] },
+    });
+    assert.equal(cliModelSettings('claude-sonnet-5'), null, 'model without cliBehavesAs');
+    assert.equal(cliModelSettings('sonnet'), null, 'CLI-side aliases are left to the CLI');
+    assert.equal(cliModelSettings('not-in-registry'), null);
+    assert.equal(cliModelSettings(''), null);
+    assert.equal(cliModelSettings(undefined), null);
+  });
+
+  it('buildCliArgs: --settings follows --model only for a model with cliBehavesAs', () => {
+    const mapped = buildCliArgs('claude-sonnet-5-5', 'SYS');
+    const i = mapped.indexOf('--settings');
+    assert.ok(i !== -1, '--settings must be present');
+    assert.equal(mapped[i - 2], '--model');
+    assert.equal(mapped[i - 1], 'claude-sonnet-5-5', '--model keeps the real id, the API still gets it');
+    assert.equal(mapped.filter((a) => a === '--settings').length, 1);
+    assert.ok(!buildCliArgs('claude-sonnet-5', 'SYS').includes('--settings'));
+    assert.ok(!buildCliArgs('claude-sonnet-4-6', 'SYS').includes('--settings'));
+  });
+
+  it('layer3CommandLine: the --settings JSON survives the shell quoting unchanged', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const args = buildCliArgs('claude-sonnet-5-5', 'SYS');
+    const { line, env } = layer3CommandLine('printf', ['%s\n', ...args]);
+    const out = execFileSync('sh', ['-c', line], { env: { ...process.env, ...env } }).toString().split('\n');
+    assert.equal(out[out.indexOf('--settings') + 1], args[args.indexOf('--settings') + 1]);
   });
 
   it('buildCliArgs: --input-format stream-json is passed with and without a bridge', () => {

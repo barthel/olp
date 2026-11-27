@@ -555,3 +555,34 @@ Capture of the real Vibe 3.1.2 request (2026-11-18, capture proxy between Vibe a
 
 - **Drafted:** 2026-11-18.
 - **Reviewer:** independent fresh-context reviewer per Iron Rule 10 (2026-11-18), APPROVE with conditions: 18/18 `irToAnthropic` tests passed at review time; conditions (duplicate line removed, verification scope and colour wording corrected, decisions 4 to 6 added, authority URLs and versions added, isolation comment in `anthropic.mjs` corrected, eleven additional tests) addressed in the follow-up commit. Open and tracked outside this amendment: the CLI `@/path` expansion (needs its own issue before release) and the unverified `url` source (SSRF exposure).
+
+## Amendment 9 - 2026-11-27: Models the pinned claude CLI does not know are mapped with `behavesAs` (anthropic)
+
+### Trigger
+
+The claude CLI on the operator's host is pinned (2.1.283) and cannot be updated: newer versions are incompatible with the host. It describes models from a catalog baked into its binary. `claude-sonnet-5-5` is not in that catalog. Measured 2026-11-27 with `claude -p --model <id> --output-format json`: `modelUsage.contextWindow` is 200000 without help and 1000000 with the suffix `claude-sonnet-5-5[1m]`; a 405k-token prompt without the suffix ends with `Prompt is too long`, `terminal_reason: blocking_limit`, `duration_api_ms: 0` (the CLI refuses before the API is asked). The environment variables `CLAUDE_CODE_MAX_CONTEXT_TOKENS`, `CLAUDE_CODE_MAX_OUTPUT_TOKENS` and `ANTHROPIC_DEFAULT_*` did not change the reported window.
+
+### Authority
+
+- claude CLI 2.1.283 binary, read offline (no API call): settings schema `modelPicker.options[].behavesAs` ("for a model this version of Claude Code does not know: the ID of a model it does know whose client-side handling applies to it; changes neither the row's label nor the model ID sent"); the CLI's own error text names `behavesAs` on a `modelPicker` row as the remedy for a model "not described by this version's model catalog".
+- Reading of the code path (confirmed by the live call under Consequences): `Be()` canonicalises an unknown id through the settings mapping; the window comes from the catalog entry of the mapped id (`native_1m`), the 200000 fallback applies only to ids that stay unknown. `modelPicker` is read from `policySettings`, `flagSettings` (the `--settings` argument) and `userSettings`; no interactive-mode check on that path.
+- Anthropic models overview, https://platform.claude.com/docs/en/about-claude/models/overview (read 2026-11-27): `claude-sonnet-5-5` 1M tokens context, 128K output.
+
+### Decision
+
+1. `models-registry.json` gains the optional per-model field `cliBehavesAs`: the id of a model the pinned CLI knows. Set for `claude-sonnet-5-5` only (`claude-sonnet-5`).
+2. `cliModelSettings(model)` in `lib/providers/anthropic.mjs` builds `{"modelPicker":{"options":[{"model":<id>,"behavesAs":<target>}]}}` for an exact registry id with `cliBehavesAs`, otherwise null. `buildCliArgs` appends `--settings <json>` after `--model` when it is not null. The id sent to the API stays unchanged. CLI-side aliases (`sonnet`, `opus`, ...) are not mapped.
+3. The registry stays the single source: to support a further model the pinned CLI does not know, add `cliBehavesAs` there; no code change.
+
+### Consequences
+
+- The JSON argument survives the Layer 3 quoting (`layer3CommandLine` plus a `shell-quote` re-quote, checked locally with `sh`; test `layer3CommandLine: the --settings JSON survives the shell quoting unchanged`).
+- Side effect by design: for the mapped model the CLI applies the prompt profile and effort defaults of the target (`claude-sonnet-5`), not of `claude-sonnet-5-5`.
+- **Verified (2026-11-27, CLI 2.1.283, account `private`, one call):** `claude -p "OK" --model claude-sonnet-5-5 --settings '<json>' --tools '' --output-format json` reports `modelUsage.contextWindow` 1000000 and `maxOutputTokens` 64000 (200000 and 32000 without the setting), so `--settings` takes the JSON string and the mapping applies in headless mode.
+- **Not verified:** that a prompt above 200000 tokens passes without `blocking_limit` (not sent, to save quota), and the effect under OLP's isolated HOME and Layer 3 sandbox (only the quoting was checked). Fallback if either fails: `claude-sonnet-5-5[1m]` as `--model` suffix (measured working, but it needs the 1M opt-in and failed with "Usage credits required" for `claude-sonnet-4-6[1m]` on two of three accounts).
+- Not changed: the `contextWindow` and `maxOutputTokens` served by `/v1/models` come from the registry as before; `claude-sonnet-5-5` has no `maxOutputTokens` (the CLI reports 32000, the docs 128K, and `CLAUDE_CODE_MAX_OUTPUT_TOKENS` was not shown to change the real limit).
+- Rollback: `git revert` of the commit that introduced this amendment.
+
+### Status
+
+- **Drafted:** 2026-11-27. Window and `--settings` handling measured with one call; not reviewed.
