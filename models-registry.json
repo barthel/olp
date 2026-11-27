@@ -79,24 +79,26 @@
         {
           "id": "claude-opus-4-8",
           "displayName": "Claude Opus 4.8",
-          "contextWindow": 200000,
+          "contextWindow": 1000000,
           "deprecated": false,
           "created": 1783814400,
-          "_comment": "claude-opus-4-8 added 2026-05-29 (Task #15). Model id confirmed via Anthropic published model lineup. `created` set to 1783814400 (2026-07-10) — strictly later than claude-opus-4-7's 1782864000 so OpenAI-spec /v1/models 'created' ordering reflects release recency. If a primary-source Anthropic announcement URL becomes available, replace this placeholder with the announcement timestamp."
+          "_comment": "claude-opus-4-8 added 2026-05-29 (Task #15). contextWindow corrected 200000 -> 1000000 on 2026-11-27: Claude Code CLI 2.1.283 model catalog lists context.window 1e6 with native_1m for this id. Model id confirmed via Anthropic published model lineup. `created` set to 1783814400 (2026-07-10) — strictly later than claude-opus-4-7's 1782864000 so OpenAI-spec /v1/models 'created' ordering reflects release recency. If a primary-source Anthropic announcement URL becomes available, replace this placeholder with the announcement timestamp."
         },
         {
           "id": "claude-opus-4-7",
           "displayName": "Claude Opus 4.7",
-          "contextWindow": 200000,
+          "contextWindow": 1000000,
           "deprecated": false,
-          "created": 1782864000
+          "created": 1782864000,
+          "_comment": "contextWindow corrected 200000 -> 1000000 on 2026-11-27: Claude Code CLI 2.1.283 model catalog lists context.window 1e6 with native_1m for this id."
         },
         {
           "id": "claude-sonnet-4-6",
           "displayName": "Claude Sonnet 4.6",
           "contextWindow": 200000,
           "deprecated": false,
-          "created": 1775001600
+          "created": 1775001600,
+          "_comment": "contextWindow 200000 measured 2026-11-27 via `claude -p --model claude-sonnet-4-6 --output-format json` (modelUsage.contextWindow, CLI 2.1.283) on three subscription accounts. 1M is available only with the `claude-sonnet-4-6[1m]` suffix (measured 1000000 on one account, 'Usage credits required' on two); OLP spawns without the suffix. The CLI catalog lists window 1e6 for the id, but the effective value without suffix is 200000."
         },
         {
           "id": "claude-haiku-4-5",

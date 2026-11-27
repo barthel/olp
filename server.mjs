@@ -47,6 +47,7 @@ import {
   listAllProviderNames,
   getAliasMap,
   getModelCreated,
+  getModelLimits,
   tryAcquireSpawn,
   releaseSpawn,
   getActiveSpawnCount,
@@ -1055,6 +1056,9 @@ function handleModels(req, res) {
         // OpenAI spec treats `created` as a stable per-model attribute.
         created: getModelCreated(modelId),
         owned_by: providerName,
+        // Optional token limits from models-registry.json (SPOT); keys are
+        // absent when the registry has no value (null / missing).
+        ...getModelLimits(modelId),
       });
     }
   }
@@ -1068,6 +1072,8 @@ function handleModels(req, res) {
         // Alias entries use the same stable timestamp as their canonical model.
         created: getModelCreated(canonicalModel),
         owned_by: providerName,
+        // Aliases inherit the token limits of their target model.
+        ...getModelLimits(canonicalModel),
       });
     }
   }

@@ -7,6 +7,15 @@
 
 ## Amendments
 
+### Amendment 5 (2026-11-27): `/v1/models` carries `context_window` and `max_output_tokens`
+
+- **Finding:** Clients such as Mistral Vibe cannot learn a model's context window from the proxy. `GET /v1/models` returned only `id`, `object`, `created` and `owned_by`, although `models-registry.json` has held `contextWindow` per model since v0.1. Clients had to read a local checkout of the registry or guess.
+- **Decision:** Each `/v1/models` entry gains two optional fields after the existing four (existing fields and their order are unchanged): `context_window` (integer, input window in tokens, from the registry's `contextWindow`) and `max_output_tokens` (integer, from the registry's `maxOutputTokens`, no model carries it yet). A field is omitted when the registry value is `null`, missing or not a positive integer; never `0`, never a guess. Alias entries carry the values of their target model.
+- **Field names:** The OpenAI spec defines neither. `context_window` follows the registry key and the wording of the Anthropic docs. Alternatives considered: `context_length` (OpenRouter), `max_input_tokens` (LiteLLM). OpenAI clients ignore unknown fields.
+- **SPOT:** The values are read from `models-registry.json` only (`getModelLimits()` in `lib/providers/index.mjs`). No second table in the server.
+- **Registry correction:** `contextWindow` of `claude-opus-4-8` and `claude-opus-4-7` changed from 200000 to 1000000. Evidence: `claude -p --model <id> --output-format json` reports `modelUsage.contextWindow` 1000000 on three subscription accounts (Claude Code CLI 2.1.283, measured 2026-11-27); the CLI model catalog agrees. `claude-sonnet-4-6` stays at 200000: the CLI catalog lists 1e6, but the measured value without suffix is 200000 on all three accounts; 1M needs the `[1m]` suffix, which OLP does not pass. `claude-haiku-4-5` stays at 200000 (measured). The measurement shows what the CLI itself assumes for the spawn, not a server-side limit test with an oversized prompt.
+- **Tests:** Suite 17d allows the two extension fields; 17d2 pins a model with a window, models with `contextWindow: null` (field absent), alias inheritance and field order.
+
 ### Amendment 4 — 2026-11-02: Client tool calls on the wire: `index` per streamed call, `finish_reason: tool_calls`
 
 - **Finding:** The IR already carries `tool_calls` on response chunks (§ Decision "Response chunk"), and `irChunkToOpenAISSE` passes them through, but no provider has ever produced them. Once the anthropic plugin does (ADR 0009 Amendment 2), two entry-surface details matter: the OpenAI streaming spec requires an `index` on every `delta.tool_calls[]` entry, and a response that ends in tool calls must finish with `finish_reason: "tool_calls"`. Mistral Vibe reads both (`vibe/adapters/generic/_openai_chat.py`, `_parse_tool_calls`, and the `stream_tool_calls` option it sets).

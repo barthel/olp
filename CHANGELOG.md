@@ -4,6 +4,13 @@ All notable changes to OLP land here. Per `CLAUDE.md` release_kit overlay, this 
 
 ## Unreleased
 
+### Context window in GET /v1/models (ADR 0003 Amendment 5)
+
+- **feat: each `/v1/models` entry carries the optional fields `context_window` and `max_output_tokens`.** Values come from `models-registry.json` (`contextWindow`, `maxOutputTokens`). A field is omitted when the registry has `null` or no value; alias entries carry the values of their target model. Existing fields and their order are unchanged.
+- **fix: registry `contextWindow` of `claude-opus-4-8` and `claude-opus-4-7` corrected from 200000 to 1000000.** Measured 2026-11-27 with `claude -p --model <id> --output-format json` (`modelUsage.contextWindow`, CLI 2.1.283) on three subscription accounts; the CLI model catalog agrees.
+- **Unchanged: `claude-sonnet-4-6` stays at 200000.** The CLI catalog lists 1e6, but the measured window without suffix is 200000 on all three accounts. 1M needs the `claude-sonnet-4-6[1m]` suffix (measured 1000000 on one account, "Usage credits required" on two); OLP spawns without the suffix.
+- **No window known:** the five OpenAI models (`contextWindow: null`) and their aliases (`codex`, `codex-spark`, `gpt5`, `gpt5-mini`).
+
 ### Manual account block (ADR 0008 Amendment 3)
 
 - **feat: an operator can take a configured account out of the fallback chain by hand.** `olp account block <provider> <account> [--for=2h]`, `olp account unblock <provider> <account>`, `olp account list`; the same through `POST /v0/management/accounts/block` and `/unblock` (owner-only) and a Block/Unblock button per account card in the dashboard.

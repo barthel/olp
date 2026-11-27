@@ -7638,11 +7638,62 @@ describe('/v1/models population + X-OLP-* error headers (Suite 17)', () => {
         assert.ok(typeof entry.created === 'number' && entry.created > 0, 'created must be a positive number (Unix epoch seconds)');
         assert.ok(typeof entry.owned_by === 'string' && entry.owned_by.length > 0, 'owned_by must be a non-empty string');
         // Must NOT have invented fields beyond the spec
-        const allowedKeys = new Set(['id', 'object', 'created', 'owned_by']);
+        // context_window / max_output_tokens are the optional OLP extension
+        // fields (registry-sourced, omitted when unknown).
+        const allowedKeys = new Set(['id', 'object', 'created', 'owned_by', 'context_window', 'max_output_tokens']);
         for (const key of Object.keys(entry)) {
           assert.ok(allowedKeys.has(key), `Unexpected field '${key}' in /v1/models entry (not in OpenAI spec)`);
         }
+        for (const key of ['context_window', 'max_output_tokens']) {
+          if (key in entry) {
+            assert.ok(Number.isInteger(entry[key]) && entry[key] > 0, `${key} must be a positive integer when present`);
+          }
+        }
       }
+    } finally {
+      resetProviders17();
+      await new Promise(r => s.close(r));
+    }
+  });
+
+  // ── 17d2: context_window from the registry; null/missing → field omitted; alias inherits ──
+
+  it('17d2: /v1/models carries context_window from the registry, omits it for null, aliases inherit', async () => {
+    setProviders17({ anthropic: true, openai: true, mistral: true });
+    const s = createServer17();
+    await new Promise((resolve, reject) => {
+      s.listen(0, '127.0.0.1', resolve);
+      s.once('error', reject);
+    });
+    const p = s.address().port;
+    try {
+      const r = await fetch({ port: p, method: 'GET', path: '/v1/models' });
+      assert.equal(r.status, 200);
+      const byId = new Map(JSON.parse(r.body).data.map(e => [e.id, e]));
+
+      // Model with a window: field present with the registry value
+      assert.equal(byId.get('claude-sonnet-5-5').context_window, 1000000);
+      assert.equal(byId.get('claude-opus-4-8').context_window, 1000000);
+      assert.equal(byId.get('claude-haiku-4-5').context_window, 200000);
+      assert.equal(byId.get('devstral-2-25-12').context_window, 262144);
+
+      // Model with contextWindow: null: field absent (no 0, no guess)
+      for (const id of ['gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini', 'gpt-5.3-codex', 'gpt-5.3-codex-spark']) {
+        assert.ok(byId.has(id), `${id} must be listed`);
+        assert.ok(!('context_window' in byId.get(id)), `${id} has contextWindow null: context_window must be omitted`);
+      }
+
+      // Alias inherits the window of its target model
+      assert.equal(byId.get('sonnet').context_window, byId.get('claude-sonnet-4-6').context_window);
+      assert.equal(byId.get('opus').context_window, byId.get('claude-opus-4-8').context_window);
+      assert.equal(byId.get('haiku').context_window, 200000);
+      assert.equal(byId.get('devstral').context_window, 262144);
+
+      // Alias of a target without a window stays without one
+      assert.ok(!('context_window' in byId.get('codex')), 'alias of a null-window model must omit context_window');
+
+      // Existing fields keep their order, extension fields come after them
+      assert.deepEqual(Object.keys(byId.get('claude-haiku-4-5')).slice(0, 4), ['id', 'object', 'created', 'owned_by']);
     } finally {
       resetProviders17();
       await new Promise(r => s.close(r));
