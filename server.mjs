@@ -120,7 +120,13 @@ const PORT = parseInt(process.env.OLP_PORT ?? '4567', 10);
 //     network reachability (e.g. no advertise_anonymous_key on public IP)
 const BIND = process.env.OLP_BIND ?? '127.0.0.1';
 const _BIND_IS_LOOPBACK = BIND === '127.0.0.1' || BIND === 'localhost' || BIND === '::1';
-const BODY_LIMIT = 5 * 1024 * 1024; // 5 MB
+// ADR 0009 Amendment 10: images arrive as base64 data URLs, so 5 MB (the former
+// fixed limit) rejected a single 3.8 MB photo. Configurable, default 20 MB.
+const BODY_LIMIT_MB = (() => {
+  const n = Number(process.env.OLP_BODY_LIMIT_MB);
+  return Number.isFinite(n) && n > 0 ? n : 20;
+})();
+const BODY_LIMIT = Math.floor(BODY_LIMIT_MB * 1024 * 1024);
 
 // ── Logging ───────────────────────────────────────────────────────────────
 // Defined early so it is available for startup-time warnings (e.g. F16
@@ -514,7 +520,7 @@ export const cacheStore = new CacheStore();
 
 /**
  * Reads and JSON-parses the request body.
- * Enforces the 5MB body limit.
+ * Enforces the body limit (OLP_BODY_LIMIT_MB, default 20).
  * Throws on parse failure or oversized body.
  *
  * @param {import('node:http').IncomingMessage} req
@@ -527,7 +533,7 @@ function readJSON(req) {
     req.on('data', chunk => {
       size += chunk.length;
       if (size > BODY_LIMIT) {
-        reject(Object.assign(new Error('Request body too large (limit 5MB)'), { statusCode: 413 }));
+        reject(Object.assign(new Error(`Request body too large (limit ${BODY_LIMIT_MB}MB; set OLP_BODY_LIMIT_MB to raise it)`), { statusCode: 413 }));
         req.destroy();
         return;
       }

@@ -586,3 +586,43 @@ The claude CLI on the operator's host is pinned (2.1.283) and cannot be updated:
 ### Status
 
 - **Drafted:** 2026-11-27. Window and `--settings` handling measured with one call; not reviewed.
+
+## Amendment 10 - 2026-11-28: Robust image handling (anthropic, mistral, codex, server)
+
+### Trigger
+
+A 3.6 MB iPhone-style JPEG could not be evaluated in a Vibe session. The cause there is Vibe (Amendment 8: `read_file` replaces images of a tool result with `[Image]`; a 473 KB downscaled copy gave the same result), but the OLP side had gaps that would hit the working path (an `@/path/image.jpg` attachment, sent as `image_url` in a user turn):
+
+- The request body limit was a fixed 5 MB. A 3.8 MB photo is about 5.1 MB as base64 and was rejected with HTTP 413.
+- The declared media type of a data URL was trusted. The API rejects an image whose declared type does not match the data (renamed files, HEIC photos with a `.jpg` name).
+- An image above the API limit (5 MB per image) failed the whole request instead of one image.
+- Mistral and codex rendered `image_url` parts with `JSON.stringify`, so base64 text went into the prompt. All three `estimateCost` functions counted the base64 characters.
+
+### Authority
+
+- Anthropic Messages API, vision: https://docs.anthropic.com/en/docs/build-with-claude/vision (media types jpeg, png, gif, webp; 5 MB per image via the API).
+- File signatures: JPEG `FF D8 FF`, PNG `89 50 4E 47 0D 0A 1A 0A`, GIF `GIF87a`/`GIF89a`, WebP `RIFF....WEBP`, HEIF `ftyp` box at offset 4 (ISO/IEC 14496-12 brand in bytes 8 to 11).
+- ADR 0009 Amendment 8 (image blocks), RFC 2397 (data URL).
+
+### Decision
+
+1. **Type from the data.** For a data URL the declared type only decides that the part is an image (`image/*`). `sniffImageType` reads the leading bytes and sets `media_type` from them. JPEG, PNG, GIF and WebP pass; HEIC/HEIF brands (`heic`, `heix`, `hevc`, `hevx`, `heim`, `heis`, `mif1`, `msf1`) become a note with a conversion hint; anything else becomes the note `unrecognized image format`.
+2. **Validation.** Payloads that are not strict base64 become the note `image data is not valid base64`; empty payloads the note `empty image data`.
+3. **Size limit per image.** Decoded size above `OLP_MAX_IMAGE_BYTES` (default 5 MiB, the API limit) becomes the note `image too large (<size> MB, limit <limit> MB); downscale it, for example with sips -Z 1600`. One bad image no longer fails the request.
+4. **Notes carry the reason.** The text note is `[image omitted: <reason>]` instead of the fixed `unsupported image URL`, so the model and the user can tell what to fix.
+5. **Body limit.** `OLP_BODY_LIMIT_MB` (default 20, was fixed 5). The 413 message names the variable.
+6. **Providers without image input.** `contentToText` in `lib/providers/base.mjs` renders `image_url` parts as `[image omitted: this provider takes no images]`. Mistral, codex and all three `estimateCost` functions use it. Arrays without image parts keep the JSON rendering.
+
+### Consequences
+
+- The working path for Vibe users: attach the image with `@/path/image.jpg` in the prompt (user turn), not through `read_file`. Large photos should be downscaled first (`sips -Z 1600 in.jpg --out out.jpg`).
+- Changes Amendment 8 point 4: the declared type no longer has to be one of the four; the data decides. An `image/svg+xml` declaration now ends in `unrecognized image format` (same outcome, other wording).
+- Tests: `Image robustness (ADR 0009 Amendment 10)` in `test-features.mjs`; the Amendment 8 tests use real file headers instead of placeholder bytes. Suite 1015/1015.
+- Not verified: a request with a real large photo through the running proxy and the claude CLI (costs subscription tokens). The new limits were exercised with unit tests only.
+- Not covered: the `url` source (http/https) is passed on without any size or host check; SSRF exposure from Amendment 8 stays open. Image dimensions are not checked (the API downscales large images itself). The cache key for requests with images is unchanged and untested.
+- Rollback: `git revert` of the commit that introduced this amendment.
+
+### Status
+
+- **Drafted:** 2026-11-28. Unit-tested; not reviewed, not measured against the API.
+

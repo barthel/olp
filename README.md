@@ -408,6 +408,8 @@ _placeholder — full table lands per-phase as variables are introduced._
 |---|---|---|
 | `OLP_PORT` | `4567` | HTTP listener port. Moved off `3456` at D60 / v0.4.0 to co-host with OCP — set `OLP_PORT=3456` to restore the pre-D60 default. |
 | `OLP_BIND` | `127.0.0.1` | HTTP listener bind address. **Set to `0.0.0.0` or your LAN IP to accept LAN connections** (required for `olp-connect <ip>` to actually reach the server). Default loopback-only is the secure default. See [ADR 0011 § Deployment configurations](./docs/adr/0011-anonymous-key-deployment-context.md#deployment-configurations-d76-amendment-2026-05-26) for the trust-context table — never bind to a public-internet IP. |
+| `OLP_BODY_LIMIT_MB` | `20` | Maximum request body size in MB (HTTP 413 above). Images arrive as base64 data URLs, about 4/3 of the file size. See ADR 0009 Amendment 10. |
+| `OLP_MAX_IMAGE_BYTES` | `5242880` | Maximum decoded size of one image (anthropic). Larger images are replaced by a text note naming size and limit. |
 | `OLP_API_KEY` | (none) | Owner-tier OLP API key (the `olp_...` plaintext from `olp-keys keygen --owner`) used by `olp` CLI subcommands as the bearer for management endpoints. |
 | `OLP_OWNER_TOKEN` | (none) | Fallback used by `olp` CLI if `OLP_API_KEY` is absent. |
 | `OLP_PROXY_URL` | `http://127.0.0.1:$OLP_PORT` | Override target URL for `olp` CLI subcommands (so the same binary works against a remote OLP via SSH tunnel or direct LAN). |

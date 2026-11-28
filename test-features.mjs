@@ -67,7 +67,7 @@ import {
   generateRequestId,
   SSE_DONE,
 } from './lib/ir/ir-to-openai.mjs';
-import { validateProvider, ProviderError, withTimeout } from './lib/providers/base.mjs';
+import { validateProvider, ProviderError, withTimeout, contentToText } from './lib/providers/base.mjs';
 import {
   loadProviders,
   getProviderForModel,
@@ -99,6 +99,7 @@ import anthropic, {
   extractSystemPrompt,
   buildCliArgs,
   cliModelSettings,
+  sniffImageType,
   layer3CommandLine,
   buildSpawnEnv as buildAnthropicSpawnEnv,
   parseStreamJsonLines,
@@ -21105,12 +21106,12 @@ describe('Client tool bridge: names, args, prompt (ADR 0009 Amendment 2)', () =>
     const ev = JSON.parse(irToAnthropicStdin({
       messages: [{ role: 'user', content: [
         { type: 'text', text: 'Was ist das?' },
-        { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,QUJD' } },
+        { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,/9j/4EFCQw==' } },
       ] }],
     }));
     assert.deepEqual(ev.message.content, [
       { type: 'text', text: 'Was ist das?' },
-      { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: 'QUJD' } },
+      { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: '/9j/4EFCQw==' } },
     ]);
   });
 
@@ -21121,7 +21122,7 @@ describe('Client tool bridge: names, args, prompt (ADR 0009 Amendment 2)', () =>
         { role: 'assistant', content: '', tool_calls: [{ id: 't1', type: 'function', function: { name: 'read_file', arguments: '{}' } }] },
         { role: 'tool', tool_call_id: 't1', content: [
           { type: 'text', text: 'Image file (image/png)' },
-          { type: 'image_url', image_url: { url: 'data:image/png;base64,QUJD' } },
+          { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgpBQkM=' } },
         ] },
       ],
     }));
@@ -21137,12 +21138,12 @@ describe('Client tool bridge: names, args, prompt (ADR 0009 Amendment 2)', () =>
     const ev = JSON.parse(irToAnthropicStdin({
       messages: [{ role: 'user', content: [
         { type: 'image_url', image_url: { url: 'https://example.com/a.png' } },
-        { type: 'image_url', image_url: 'data:image/webp;base64,QUJD' },
+        { type: 'image_url', image_url: 'data:image/webp;base64,UklGRgAAAABXRUJQ' },
       ] }],
     }));
     const imgs = ev.message.content.filter((b) => b.type === 'image');
     assert.deepEqual(imgs[0].source, { type: 'url', url: 'https://example.com/a.png' });
-    assert.deepEqual(imgs[1].source, { type: 'base64', media_type: 'image/webp', data: 'QUJD' });
+    assert.deepEqual(imgs[1].source, { type: 'base64', media_type: 'image/webp', data: 'UklGRgAAAABXRUJQ' });
   });
 
   it('irToAnthropicStdin: unsupported image URL is replaced by a text note, never sent as raw JSON', () => {
@@ -21165,24 +21166,24 @@ describe('Client tool bridge: names, args, prompt (ADR 0009 Amendment 2)', () =>
   const stdinContent = (messages, extra = {}) => JSON.parse(irToAnthropicStdin({ messages, ...extra })).message.content;
 
   it('irToAnthropicStdin: image without text leaves no empty text block', () => {
-    const c = stdinContent([{ role: 'user', content: [imgPart('data:image/png;base64,QUJD')] }]);
+    const c = stdinContent([{ role: 'user', content: [imgPart('data:image/png;base64,iVBORw0KGgpBQkM=')] }]);
     assert.equal(c.length, 1);
     assert.equal(c[0].type, 'image');
   });
 
   it('irToAnthropicStdin: several images of one turn keep their order', () => {
     const c = stdinContent([{ role: 'user', content: [
-      imgPart('data:image/png;base64,QUFB'),
-      imgPart('data:image/jpeg;base64,QkJC'),
+      imgPart('data:image/png;base64,iVBORw0KGgpBQkM='),
+      imgPart('data:image/jpeg;base64,/9j/4EFCQw=='),
     ] }]);
-    assert.deepEqual(c.map((b) => b.source.data), ['QUFB', 'QkJC']);
+    assert.deepEqual(c.map((b) => b.source.data), ['iVBORw0KGgpBQkM=', '/9j/4EFCQw==']);
     assert.deepEqual(c.map((b) => b.source.media_type), ['image/png', 'image/jpeg']);
   });
 
   it('irToAnthropicStdin: text, image, text in one turn becomes one joined text block, then the image', () => {
     const c = stdinContent([{ role: 'user', content: [
       { type: 'text', text: 'a' },
-      imgPart('data:image/png;base64,QUJD'),
+      imgPart('data:image/png;base64,iVBORw0KGgpBQkM='),
       { type: 'text', text: 'b' },
     ] }]);
     assert.deepEqual(c.map((b) => b.type), ['text', 'image']);
@@ -21192,7 +21193,7 @@ describe('Client tool bridge: names, args, prompt (ADR 0009 Amendment 2)', () =>
   it('irToAnthropicStdin: an image in an assistant turn is dropped, its text stays (documented loss)', () => {
     const c = stdinContent([
       { role: 'user', content: 'Q' },
-      { role: 'assistant', content: [{ type: 'text', text: 'A' }, imgPart('data:image/png;base64,QUJD')] },
+      { role: 'assistant', content: [{ type: 'text', text: 'A' }, imgPart('data:image/png;base64,iVBORw0KGgpBQkM=')] },
     ]);
     assert.ok(c.every((b) => b.type === 'text'));
     assert.ok(c.some((b) => b.text === '[Assistant] A'));
@@ -21200,16 +21201,16 @@ describe('Client tool bridge: names, args, prompt (ADR 0009 Amendment 2)', () =>
 
   it('irToAnthropicStdin: data URL with parameters and upper-case scheme is accepted, media type is lower-cased', () => {
     const c = stdinContent([{ role: 'user', content: [
-      imgPart('data:image/png;charset=utf-8;base64,QUJD'),
-      imgPart('DATA:IMAGE/PNG;BASE64,REVG'),
+      imgPart('data:image/png;charset=utf-8;base64,iVBORw0KGgpBQkM='),
+      imgPart('DATA:IMAGE/PNG;BASE64,iVBORw0KGgpERUY='),
     ] }]);
-    assert.deepEqual(c[0].source, { type: 'base64', media_type: 'image/png', data: 'QUJD' });
-    assert.deepEqual(c[1].source, { type: 'base64', media_type: 'image/png', data: 'REVG' });
+    assert.deepEqual(c[0].source, { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgpBQkM=' });
+    assert.deepEqual(c[1].source, { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgpERUY=' });
   });
 
   it('irToAnthropicStdin: line breaks inside the base64 payload are removed', () => {
-    const c = stdinContent([{ role: 'user', content: [imgPart('data:image/png;base64,QU\nJD\n')] }]);
-    assert.equal(c[0].source.data, 'QUJD');
+    const c = stdinContent([{ role: 'user', content: [imgPart('data:image/png;base64,iVBORw0K\nGgpBQkM=\n')] }]);
+    assert.equal(c[0].source.data, 'iVBORw0KGgpBQkM=');
   });
 
   it('irToAnthropicStdin: empty payload, svg and a missing url become the text note', () => {
@@ -21228,7 +21229,7 @@ describe('Client tool bridge: names, args, prompt (ADR 0009 Amendment 2)', () =>
 
   it('irToAnthropicStdin: the prefix of a growing history with an image stays byte-identical', () => {
     const base = [
-      { role: 'user', content: [{ type: 'text', text: 'Q1' }, imgPart('data:image/png;base64,QUJD')] },
+      { role: 'user', content: [{ type: 'text', text: 'Q1' }, imgPart('data:image/png;base64,iVBORw0KGgpBQkM=')] },
       { role: 'assistant', content: 'A1' },
     ];
     const a = stdinContent(base);
@@ -21239,14 +21240,14 @@ describe('Client tool bridge: names, args, prompt (ADR 0009 Amendment 2)', () =>
   it('irToAnthropicBlocks stays text-only when images are present', () => {
     const blocks = irToAnthropicBlocks({ messages: [{ role: 'user', content: [
       { type: 'text', text: 'x' },
-      imgPart('data:image/png;base64,QUJD'),
+      imgPart('data:image/png;base64,iVBORw0KGgpBQkM='),
     ] }] });
     assert.deepEqual(blocks, ['x']);
   });
 
   it('irToAnthropicStdin: response_format json_object plus an image keeps the [System] block first', () => {
     const c = stdinContent(
-      [{ role: 'user', content: [{ type: 'text', text: 'x' }, imgPart('data:image/png;base64,QUJD')] }],
+      [{ role: 'user', content: [{ type: 'text', text: 'x' }, imgPart('data:image/png;base64,iVBORw0KGgpBQkM=')] }],
       { response_format: { type: 'json_object' } },
     );
     assert.deepEqual(c.map((b) => b.type), ['text', 'text', 'image']);
@@ -21499,5 +21500,95 @@ describe('Client tool bridge: spawn (ADR 0009 Amendment 2)', () => {
     assert.ok(JSON.stringify(cap.args).includes('mcp-config'), 'bridge args travel through the wrapper');
     assert.equal(chunks.at(-1).finish_reason, 'tool_calls');
     assert.equal(chunks.find(c => c.tool_calls).tool_calls[0].id, 'toolu_1');
+  });
+});
+
+// ── ADR 0009 Amendment 10: robust image handling ─────────────────────────
+describe('Image robustness (ADR 0009 Amendment 10)', () => {
+  const b64 = (bytes) => Buffer.from(bytes).toString('base64');
+  const PNG_HEAD = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  const JPG_HEAD = [0xff, 0xd8, 0xff, 0xe0];
+  const img = (url) => ({ type: 'image_url', image_url: { url } });
+  const content = (part) => JSON.parse(irToAnthropicStdin({ messages: [{ role: 'user', content: [part] }] })).message.content;
+
+  it('sniffImageType: recognizes jpeg, png, gif, webp and heic by their leading bytes', () => {
+    assert.equal(sniffImageType(Buffer.from(JPG_HEAD)), 'image/jpeg');
+    assert.equal(sniffImageType(Buffer.from(PNG_HEAD)), 'image/png');
+    assert.equal(sniffImageType(Buffer.from('GIF89a')), 'image/gif');
+    assert.equal(sniffImageType(Buffer.from('GIF87a')), 'image/gif');
+    assert.equal(sniffImageType(Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBP')])), 'image/webp');
+    assert.equal(sniffImageType(Buffer.concat([Buffer.alloc(4), Buffer.from('ftypheic')])), 'image/heic');
+    assert.equal(sniffImageType(Buffer.from('ABC')), null);
+    assert.equal(sniffImageType(Buffer.alloc(0)), null);
+  });
+
+  it('a wrong declared media type is corrected from the data', () => {
+    const c = content(img('data:image/png;base64,' + b64(JPG_HEAD)));
+    assert.equal(c[0].source.media_type, 'image/jpeg');
+  });
+
+  it('a declared jpeg that is really HEIC becomes a note with the conversion hint', () => {
+    const heic = Buffer.concat([Buffer.alloc(4), Buffer.from('ftypheic'), Buffer.alloc(8)]);
+    const c = content(img('data:image/jpeg;base64,' + heic.toString('base64')));
+    assert.equal(c.length, 1);
+    assert.equal(c[0].type, 'text');
+    assert.ok(c[0].text.includes('HEIC'));
+  });
+
+  it('data that is no image or no valid base64 becomes a note, never an image block', () => {
+    const notes = [
+      img('data:image/png;base64,' + b64('hello world')),
+      img('data:image/png;base64,@@@@'),
+    ].map((p) => content(p));
+    for (const c of notes) {
+      assert.ok(c.every((b) => b.type === 'text'));
+      assert.ok(c[0].text.includes('[image omitted'));
+    }
+    assert.ok(notes[0][0].text.includes('unrecognized image format'));
+    assert.ok(notes[1][0].text.includes('not valid base64'));
+  });
+
+  it('an image above the size limit becomes a note naming size and limit; OLP_MAX_IMAGE_BYTES raises it', () => {
+    const data = b64(Buffer.concat([Buffer.from(PNG_HEAD), Buffer.alloc(100)]));
+    const prev = process.env.OLP_MAX_IMAGE_BYTES;
+    try {
+      process.env.OLP_MAX_IMAGE_BYTES = '50';
+      const small = content(img('data:image/png;base64,' + data));
+      assert.equal(small[0].type, 'text');
+      assert.ok(small[0].text.includes('image too large'));
+      assert.ok(small[0].text.includes('sips -Z 1600'));
+      process.env.OLP_MAX_IMAGE_BYTES = '1000';
+      assert.equal(content(img('data:image/png;base64,' + data))[0].type, 'image');
+    } finally {
+      if (prev === undefined) delete process.env.OLP_MAX_IMAGE_BYTES; else process.env.OLP_MAX_IMAGE_BYTES = prev;
+    }
+  });
+
+  it('contentToText: strings stay, image parts become a note without data, arrays without images keep JSON', () => {
+    assert.equal(contentToText('abc'), 'abc');
+    const data = 'A'.repeat(5000);
+    const out = contentToText([{ type: 'text', text: 'x' }, img('data:image/png;base64,' + data)]);
+    assert.ok(out.startsWith('x\n[image omitted'));
+    assert.ok(!out.includes(data));
+    assert.equal(contentToText([{ type: 'text', text: 'hi' }]), JSON.stringify([{ type: 'text', text: 'hi' }]));
+  });
+
+  it('mistral and codex render an image part as a note, not as base64 text', () => {
+    const data = 'A'.repeat(5000);
+    const req = { messages: [{ role: 'user', content: [{ type: 'text', text: 'x' }, img('data:image/png;base64,' + data)] }] };
+    for (const out of [irToMistral(req), irToCodex(req)]) {
+      const s = typeof out === 'string' ? out : JSON.stringify(out);
+      assert.ok(!s.includes(data), 'no base64 in the prompt');
+      assert.ok(s.includes('[image omitted'));
+    }
+  });
+
+  it('estimateCost does not count base64 image data (anthropic, mistral, codex)', () => {
+    const plain = { messages: [{ role: 'user', content: 'x' }] };
+    const withImg = { messages: [{ role: 'user', content: [{ type: 'text', text: 'x' }, img('data:image/png;base64,' + 'A'.repeat(100000))] }] };
+    for (const est of [anthropicEstimateCost, mistralEstimateCost, codexEstimateCost]) {
+      assert.ok(est(withImg).inputTokens < 100, 'image data must not inflate the estimate');
+      assert.ok(est(plain).inputTokens >= 1);
+    }
   });
 });

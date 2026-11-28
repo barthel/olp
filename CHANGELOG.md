@@ -4,6 +4,15 @@ All notable changes to OLP land here. Per `CLAUDE.md` release_kit overlay, this 
 
 ## Unreleased
 
+### Robust image handling (ADR 0009 Amendment 10)
+
+- **fix: the request body limit is configurable and defaults to 20 MB** (`OLP_BODY_LIMIT_MB`, was fixed 5 MB). A 3.8 MB photo is about 5.1 MB as base64 and was rejected with HTTP 413.
+- **feat: the image media type comes from the data, not from the declaration.** JPEG, PNG, GIF and WebP are recognized by their leading bytes; a wrong declared type is corrected. HEIC/HEIF, other formats, empty and non-base64 payloads become a text note with the reason instead of an API error.
+- **feat: images above `OLP_MAX_IMAGE_BYTES` (default 5 MiB) become a note** with size, limit and a downscale hint, so one large image no longer fails the request.
+- **fix: mistral and codex no longer put base64 into the prompt;** an `image_url` part becomes `[image omitted: this provider takes no images]`. `estimateCost` of all three providers ignores base64 image data.
+- **Client side:** Vibe 3.1.2 replaces images of `read_file` results with `[Image]` before OLP sees them (Amendment 8). Attach images with `@/path/image.jpg` in the prompt.
+- **Not verified:** a large photo through the running proxy and the claude CLI. Unit tests only.
+
 ### Pinned claude CLI: models it does not know (ADR 0009 Amendment 9)
 
 - **feat: registry field `cliBehavesAs`.** For a model the pinned claude CLI (2.1.283, cannot be updated on the host) does not know, it names a model the CLI does know. OLP then spawns the CLI with `--settings '{"modelPicker":{"options":[{"model":<id>,"behavesAs":<target>}]}}'`; the id sent to the API is unchanged. Set for `claude-sonnet-5-5` (behaves as `claude-sonnet-5`). Without it the CLI reports a 200000 window for that id and refuses longer prompts itself.
