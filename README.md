@@ -186,6 +186,60 @@ npm start
 # OLP v0.4.3 listening on :4567 (2 providers enabled)
 ```
 
+#### Optional: run as a launchd service (macOS)
+
+There is no installer for this; write `~/Library/LaunchAgents/dev.olp.proxy.plist` by hand. Adjust the node path, the checkout path and `PATH` to your host:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>dev.olp.proxy</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/local/bin/node</string>
+		<string>/Users/you/olp/server.mjs</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>/Users/you/olp</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>/Users/you</string>
+		<key>PATH</key>
+		<string>/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+		<key>OLP_PORT</key>
+		<string>4567</string>
+		<key>OLP_BIND</key>
+		<string>127.0.0.1</string>
+		<key>DISABLE_AUTOUPDATER</key>
+		<string>1</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>StandardOutPath</key>
+	<string>/Users/you/.olp/logs/launchd.log</string>
+	<key>StandardErrorPath</key>
+	<string>/Users/you/.olp/logs/launchd.log</string>
+</dict>
+</plist>
+```
+
+`DISABLE_AUTOUPDATER=1` stops the claude CLI from updating itself. OLP spawns claude with an isolated HOME, so `~/.claude/settings.json` does not reach those spawns; the variable has to sit in the service environment. Set it in `~/.claude/settings.json` (`"env"` block) as well for your interactive claude. Background: an unplanned update replaced a pinned CLI with a build whose native binary was missing (npm blocked the `postinstall` script), and every spawn failed with `spawn ENOEXEC`. To reinstall a pinned version with the postinstall allowed: `npm install -g --allow-scripts=@anthropic-ai/claude-code @anthropic-ai/claude-code@<version>`.
+
+Load, and reload after every change to `EnvironmentVariables` (`olp restart` does not re-read them):
+
+```bash
+launchctl unload ~/Library/LaunchAgents/dev.olp.proxy.plist
+launchctl load ~/Library/LaunchAgents/dev.olp.proxy.plist
+```
+
 ### 6. Smoke-test
 
 ```bash
