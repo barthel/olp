@@ -114,6 +114,7 @@ import anthropic, {
   TOOL_BRIDGE_SERVER,
   anthropicToolUsesFromEvent,
   toolUsesToIRToolCalls,
+  parseInvokeText,
 } from './lib/providers/anthropic.mjs';
 import { handleMessage as toolStubHandle, loadTools as toolStubLoad } from './lib/providers/anthropic-tool-stub.mjs';
 import codex, {
@@ -18892,6 +18893,97 @@ describe('Suite 43 — Phase 7 PR-B: lib/sandbox/manager.mjs', () => {
     } finally {
       __resetSpawnImpl();
     }
+  });
+
+  // ── 43w: tool call written as <invoke> text (ADR 0009 Amendment 11) ──
+
+  const invokeTools = [
+    { type: 'function', function: { name: 'bash', description: 'x', parameters: { type: 'object', properties: { command: { type: 'string' }, timeout: { type: 'integer' } } } } },
+    { type: 'function', function: { name: 'wait', description: 'x', parameters: { type: 'object', properties: { timeout_ms: { type: 'integer' } } } } },
+  ];
+
+  function invokeSpawnMock(text) {
+    return () => {
+      const proc = new EventEmitter();
+      proc.stdout = new EventEmitter();
+      proc.stderr = new EventEmitter();
+      proc.killed = false;
+      proc.kill = () => {};
+      proc.stdin = {
+        write: () => {},
+        end: () => setImmediate(() => {
+          const emit = (o) => proc.stdout.emit('data', Buffer.from(JSON.stringify(o) + '\n'));
+          emit({ type: 'system', subtype: 'init', tools: [], mcp_servers: [{ name: TOOL_BRIDGE_SERVER, status: 'connected' }] });
+          emit({ type: 'assistant', message: { id: 'msg_1', content: [{ type: 'text', text }], usage: { input_tokens: 2, output_tokens: 5 } } });
+          emit({ type: 'result', subtype: 'success', is_error: false, result: text });
+          proc.emit('close', 0, null);
+        }),
+      };
+      return proc;
+    };
+  }
+
+  async function drainInvoke(text) {
+    __setSpawnImpl(invokeSpawnMock(text));
+    const out = [];
+    try {
+      for await (const c of anthropic.spawn(makeIR({ model: 'claude-sonnet-4-6', stream: true, tools: invokeTools, messages: [{ role: 'user', content: 'hi' }] }), { accessToken: '<fake>' })) out.push(c);
+    } finally {
+      __resetSpawnImpl();
+    }
+    return out;
+  }
+
+  it('43w-1: parseInvokeText converts a known invoke; string parameters stay raw, typed ones are parsed', () => {
+    const r = parseInvokeText('Ich prüfe das.\n<function_calls>\n<invoke name="bash">\n<parameter name="command">ls -la</parameter>\n<parameter name="timeout">5</parameter>\n</invoke>', new Map(), invokeTools);
+    assert.equal(r.unmatched, 0);
+    assert.equal(r.prefix, 'Ich prüfe das.');
+    assert.equal(r.calls.length, 1);
+    assert.equal(r.calls[0].function.name, 'bash');
+    assert.deepEqual(JSON.parse(r.calls[0].function.arguments), { command: 'ls -la', timeout: 5 });
+    assert.match(r.calls[0].id, /^toolu_olp_[0-9a-f]{24}$/);
+  });
+
+  it('43w-2: parseInvokeText is all-or-nothing and null without <invoke', () => {
+    assert.equal(parseInvokeText('nur Text', new Map(), invokeTools), null);
+    const r = parseInvokeText('<invoke name="bash"><parameter name="command">x</parameter></invoke><invoke name="unknown"></invoke>', new Map(), invokeTools);
+    assert.equal(r.unmatched, 1);
+    const broken = parseInvokeText('<invoke name="bash"', new Map(), invokeTools);
+    assert.equal(broken.calls.length, 0);
+    assert.ok(broken.unmatched > 0);
+  });
+
+  it('43w-3: parseInvokeText resolves sanitized and mcp__olp__ prefixed names to the client name', () => {
+    const r = parseInvokeText('<invoke name="mcp__olp__a_b"></invoke>', new Map([['a_b', 'a.b']]), [{ function: { name: 'a.b', parameters: { type: 'object', properties: {} } } }]);
+    assert.equal(r.unmatched, 0);
+    assert.equal(r.calls[0].function.name, 'a.b');
+  });
+
+  it('43w-4: spawn converts <invoke> text with an active bridge into tool_calls with finish_reason tool_calls', async () => {
+    const chunks = await drainInvoke('Ich warte.\n<invoke name="wait">\n<parameter name="timeout_ms">600000</parameter>\n</invoke>');
+    const calls = chunks.filter(c => c.tool_calls).flatMap(c => c.tool_calls);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].function.name, 'wait');
+    assert.deepEqual(JSON.parse(calls[0].function.arguments), { timeout_ms: 600000 });
+    const stop = chunks.find(c => c.type === 'stop');
+    assert.equal(stop.finish_reason, 'tool_calls');
+    assert.equal(stop.tool_call_as_text, 'converted');
+    assert.equal(chunks.filter(c => c.content).map(c => c.content).join(''), 'Ich warte.');
+    assert.ok(!chunks.some(c => typeof c.content === 'string' && c.content.includes('<invoke')), 'the invoke text must not reach the client');
+  });
+
+  it('43w-5: <invoke> text naming an undeclared tool stays text and the stop chunk is marked unmatched', async () => {
+    const chunks = await drainInvoke('<invoke name="unknown_tool"></invoke>');
+    assert.ok(!chunks.some(c => c.tool_calls));
+    const stop = chunks.find(c => c.type === 'stop');
+    assert.equal(stop.finish_reason, 'stop');
+    assert.equal(stop.tool_call_as_text, 'unmatched');
+  });
+
+  it('43w-6: a plain answer with tools[] is not marked', async () => {
+    const chunks = await drainInvoke('Fertig.');
+    const stop = chunks.find(c => c.type === 'stop');
+    assert.equal(stop.tool_call_as_text, undefined);
   });
 
   it('43t-2: buildToolBridge copies the stub next to the tool list and points --mcp-config at the copy', () => {

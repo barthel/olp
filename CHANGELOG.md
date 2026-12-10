@@ -4,6 +4,13 @@ All notable changes to OLP land here. Per `CLAUDE.md` release_kit overlay, this 
 
 ## Unreleased
 
+### Tool calls written as text are converted (ADR 0009 Amendment 11)
+
+- **fix(anthropic): `<invoke name="...">` text with an active tool bridge becomes `tool_calls`.** Vibe sessions ended turns with the call as plain text and `finish_reason: stop`; nothing ran. OLP now parses the text, checks every name against the declared `tools[]` (all-or-nothing), terminates the CLI and answers with `finish_reason: tool_calls`. Text before the first call is kept, the invoke markup is not forwarded.
+- **feat(log): event `tool_call_as_text`** (warn) with `outcome` `converted` or `unmatched`, account, model and token counters. No content.
+- **Not the Amendment 7 cause:** the failed bridge was last logged on 2026-12-03; the 2026-12-08/09 cases ran with a connected bridge.
+- **Not verified:** why the model writes calls as text, and the behaviour against a live model. Unit tests 43w-1 to 43w-6; full suite 1021/1021 before the ADR and CHANGELOG edits.
+
 ### Robust image handling (ADR 0009 Amendment 10)
 
 - **fix: the request body limit is configurable and defaults to 20 MB** (`OLP_BODY_LIMIT_MB`, was fixed 5 MB). A 3.8 MB photo is about 5.1 MB as base64 and was rejected with HTTP 413.

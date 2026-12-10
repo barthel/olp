@@ -2197,6 +2197,14 @@ function writeUsageChunk(res, ir, chunks, requestId, provider) {
  * logged when the provider attached no `usage_detail`.
  */
 function logUsageDetail(chunks, provider, account, model) {
+  const textCall = chunks.find(c => c?.type === 'stop' && c.tool_call_as_text);
+  if (textCall) {
+    // ADR 0009 Amendment 11: the model wrote its tool call as `<invoke>` text.
+    logEvent('warn', 'tool_call_as_text', {
+      provider, account: account ?? null, model, outcome: textCall.tool_call_as_text,
+      ...(textCall.usage_detail ?? {}),
+    });
+  }
   const stop = chunks.find(c => c?.type === 'stop' && c.usage_detail);
   if (!stop) return;
   logEvent('info', 'usage_detail', { provider, account: account ?? null, model, ...stop.usage_detail });

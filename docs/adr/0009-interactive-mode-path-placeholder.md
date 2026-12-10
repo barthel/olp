@@ -626,3 +626,35 @@ A 3.6 MB iPhone-style JPEG could not be evaluated in a Vibe session. The cause t
 
 - **Drafted:** 2026-11-28. Unit-tested; not reviewed, not measured against the API.
 
+## Amendment 11 - 2026-12-09: Tool calls written as `<invoke>` text are converted (anthropic)
+
+### Trigger
+
+Vibe sessions on `olp:claude-sonnet-5-5` ended turns with text such as `<invoke name="wait"><parameter name="timeout_ms">600000</parameter></invoke>` and `finish_reason: stop`; the client executed nothing (Vibe journals of 2026-12-08 and 2026-12-09, input token totals matched the OLP `usage_detail` events of the same requests). The cause of Amendment 7 (failed bridge, `mcp_servers` status `failed`) was ruled out for these cases: it was last logged on 2026-12-03 (175 events) and the matching requests ran with a connected bridge. The account, hop and keychain warnings showed no correlation.
+
+### Authority
+
+- claude CLI stream-json `assistant` event: `message.content[]` blocks of type `text` and `tool_use` (as used since Amendment 2).
+- Vibe journals and `launchd.log` of 2026-12-08/09 (observation only; the response text is not logged by OLP).
+
+### Decision
+
+1. With an active bridge, an `assistant` event without `tool_use` whose text contains `<invoke name="...">...</invoke>` blocks is parsed by `parseInvokeText`.
+2. Conversion is all-or-nothing: every `invoke` must name a tool declared in `tools[]` (client name, sanitized MCP name or `mcp__olp__` prefix). Parameters of declared type `string` stay raw; other values are parsed as JSON when possible.
+3. On success the CLI is terminated, text before the first `invoke` (without a trailing `<function_calls>`) is sent as content, the calls follow as `tool_calls` with generated ids `toolu_olp_<24 hex>`, and the stop chunk carries `finish_reason: tool_calls`. The invoke text itself is not forwarded.
+4. If any `invoke` cannot be matched, the answer passes through unchanged and the stop chunk is marked `tool_call_as_text: 'unmatched'`.
+5. `server.mjs` logs the event `tool_call_as_text` (level warn; provider, account, model, `outcome` `converted` or `unmatched`, token counters). No content is logged.
+
+### Consequences
+
+- The client gets executable calls instead of a dead turn. The new log event gives the missing data (rate per account, model and context size) to find the actual cause.
+- Not verified: why the model writes the call as text. A suspect is the history rendering (`[Assistant called tool ...]`, Amendment 2 § 3), but the observed format differs; not measured.
+- Not verified against the running proxy and a live model; unit tests only (43w-1 to 43w-6).
+- Risk: a model that quotes `<invoke>` markup on purpose (for example when explaining the format) is converted when the name matches a declared tool. Accepted for agent clients; the log event makes it visible.
+- Not covered: `<invoke>` text split across several `assistant` events, and the legacy non-bridge path.
+- Rollback: `git revert` of the commit that introduced this amendment.
+
+### Status
+
+- **Drafted:** 2026-12-09. Unit-tested; not reviewed (Iron Rule 10 open), not measured against a live model.
+
